@@ -1,0 +1,116 @@
+import streamlit as st
+import openai
+import re
+from io import BytesIO
+from fpdf import FPDF
+
+# Set your OpenAI API key here
+openai.api_key = "your-api-key"
+
+st.set_page_config(page_title="MedGenCase", layout="centered")
+st.title("🩺 MedGenCase: AI Clinical Case + Interactive Quiz")
+
+# Sidebar - Case Customization
+st.sidebar.header("Customize Your Case")
+system = st.sidebar.selectbox("Organ System", ["Cardiology", "Neurology", "Gastroenterology", "Pulmonology", "Endocrinology"])
+level = st.sidebar.selectbox("Difficulty Level", ["Beginner", "Intermediate", "Advanced"])
+case_type = st.sidebar.selectbox("Case Type", ["Diagnosis", "Emergency", "Management"])
+num_questions = st.sidebar.slider("Number of Questions", 1, 5, 3)
+
+# Helper to generate the AI prompt
+def build_prompt(system, level, case_type, num_questions):
+    return f"""
+You are a medical tutor AI. Create a realistic {level.lower()}-level clinical case in {system.lower()} focusing on {case_type.lower()}.
+
+Include the following sections:
+1. Patient Information
+2. Chief Complaint
+3. History of Present Illness
+4. Physical Examination
+5. Lab/Imaging Results
+6. Differential Diagnosis
+7. Final Diagnosis
+8. Key Learning Points
+
+Then generate {num_questions} MCQs with:
+- Clear question
+- 4 answer options (a–d)
+- Label the correct answer clearly (e.g. “Correct Answer: c”)
+- Provide a short explanation for correct AND incorrect options
+"""
+
+# Main button
+if st.button("🎯 Generate Case & Quiz"):
+    with st.spinner("Generating clinical case and quiz..."):
+        prompt = build_prompt(system, level, case_type, num_questions)
+
+        response = openai.ChatCompletion.create(
+            model="gpt-4",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7,
+            max_tokens=2000
+        )
+
+        content = response['choices'][0]['message']['content']
+        case_part, *mcqs_raw = content.split("MCQ")
+
+        st.markdown("### 📝 Clinical Case")
+        st.markdown(case_part)
+        st.markdown("### ❓ Interactive MCQs")
+
+        # Store quiz results
+        score = 0
+        total = 0
+
+        for i, mcq_raw in enumerate(mcqs_raw[:num_questions]):
+            mcq_block = "MCQ" + mcq_raw
+            match = re.search(
+                r"(.*?)\n(a.*?)\n(b.*?)\n(c.*?)\n(d.*?)\n.*?(Correct answer:|Answer:|✅|🟩)\s?([a-dA-D])[\):]?\s?\n?(.*?)\n?Explanation:(.*)", 
+                mcq_block, re.DOTALL
+            )
+
+            if match:
+                question = match.group(1).strip()
+                options = [match.group(2), match.group(3), match.group(4), match.group(5)]
+                correct = match.group(7).lower().strip()
+                explanation = match.group(9).strip()
+
+                user_answer = st.radio(f"**Q{i+1}: {question}**", options, key=f"mcq_{i}")
+
+                if st.button(f"Check Q{i+1}", key=f"check_{i}"):
+                    selected_letter = user_answer[0].lower()
+                    total += 1
+
+                    if selected_letter == correct:
+                        st.success("✅ Correct!")
+                        score += 1
+                    else:
+                        st.error(f"❌ Incorrect. Correct answer: **{correct.upper()}**")
+
+                    st.markdown(f"**Explanation:** {explanation}")
+            else:
+                st.warning(f"⚠️ Question {i+1} could not be parsed correctly.")
+
+        if total:
+            st.markdown(f"### 📊 Your Score: {score}/{total}")
+
+        # Save all text to export
+        st.session_state['case_text'] = content
+
+# Export as PDF
+if 'case_text' in st.session_state:
+    def generate_pdf(text):
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_auto_page_break(auto=True, margin=15)
+        pdf.set_font("Arial", size=12)
+        for line in text.split('\n'):
+            pdf.multi_cell(0, 10, line)
+        buffer = BytesIO()
+        pdf.output(buffer)
+        buffer.seek(0)
+        return buffer
+
+    if st.button("📤 Export Case + Quiz as PDF"):
+        pdf_buffer = generate_pdf(st.session_state['case_text'])
+        st.download_button("⬇️ Download PDF", data=pdf_buffer, file_name="MedGenCase.pdf", mime="application/pdf")
